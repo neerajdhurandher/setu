@@ -598,8 +598,7 @@ h1 {
     contain: size;
     min-height: 0;
   }
-  .devices-section > .section-heading,
-  .devices-section > .pairing-panel {
+  .devices-section > .section-heading {
     flex: 0 0 auto;
   }
   .devices-section > .device-list {
@@ -610,8 +609,7 @@ h1 {
     scrollbar-width: thin;
     padding-right: 4px;
   }
-  .devices-section .device-card,
-  .devices-section .device-empty {
+  .devices-section .device-card {
     flex-shrink: 0;
   }
 }
@@ -957,28 +955,26 @@ h1 {
 .peer-device.selected .device-check {
   color: var(--accent);
 }
-.device-empty {
-  padding: 23px 10px 19px;
-  min-height: 157px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.pairing-status {
   text-align: center;
 }
-.discovery-mark {
+.pairing-status svg {
   color: var(--muted-soft);
-  margin-bottom: 10px;
+  margin: 0 auto 4px;
 }
-.discovering {
+.pairing-status.online svg {
   color: var(--green);
 }
-.device-empty strong {
-  font-size: 13px;
+.pairing-status .button {
+  margin-top: 14px;
+}
+.pairing-status h3 {
+  font-size: 15px;
   font-weight: 500;
 }
-.device-empty > span {
+.pairing-status p {
   font-size: 12px;
-  color: var(--muted-soft);
+  color: var(--muted);
   margin-top: 4px;
 }
 .discovery-dots {
@@ -1093,6 +1089,26 @@ h1 {
   min-height: 26px;
   height: 26px;
   padding: 6px;
+}
+.invite-button {
+  margin-block: 8px;
+}
+.pairing-panel button .lucide-check {
+  color: var(--green);
+}
+.pairing-panel .invite-button .lucide-check {
+  color: #1d6b43;
+}
+.room-exit {
+  display: block;
+  min-height: 44px;
+  margin-inline: auto;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: underline;
+}
+.room-exit:hover {
+  color: var(--danger);
 }
 .text-composer {
   min-height: 259px;
@@ -1385,6 +1401,28 @@ h1 {
   display: flex;
   align-items: center;
   gap: 5px;
+}
+.about-setu {
+  border-top: 1px solid var(--border-soft);
+  margin-top: 40px;
+  padding-top: 28px;
+  max-width: 68ch;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.8;
+}
+.about-setu h2,
+.about-setu h3 {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.about-setu h2 {
+  font-size: 19px;
+  margin-bottom: 8px;
+}
+.about-setu h3 {
+  font-size: 15px;
+  margin: 20px 0 4px;
 }
 .page-footer {
   max-width: 1512px;
@@ -1945,25 +1983,11 @@ h1 {
   border-style: dashed;
   margin-bottom: 8px;
 }
-.device-empty > .button {
-  margin-top: 16px;
+.self-device:last-child {
+  margin-bottom: 0;
 }
-.connection-checklist {
-  color: var(--muted);
-  font-size: 12px;
-  margin-top: 12px;
-  text-align: left;
-}
-.connection-checklist summary {
-  cursor: pointer;
-  min-height: 32px;
-}
-.inline-action,
-.connection-checklist summary {
+.inline-action {
   min-height: 44px;
-}
-.connection-checklist p {
-  max-width: 300px;
 }
 .pairing-steps {
   margin: 12px 0;
@@ -2133,9 +2157,6 @@ h1 {
   .text-composer textarea {
     min-height: 202px;
   }
-  .device-empty {
-    min-height: 190px;
-  }
 }
 @media (max-width: 1180px) {
   .overview-top {
@@ -2279,13 +2300,6 @@ h1 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .device-empty {
-    padding: 14px 10px;
-    min-height: 100px;
-  }
-  .discovery-mark {
-    margin-bottom: 5px;
-  }
   .discovery-dots {
     margin-top: 9px;
   }
@@ -2312,8 +2326,7 @@ h1 {
     overflow-y: auto;
     overscroll-behavior-y: contain;
   }
-  .devices-section .device-card,
-  .devices-section .device-empty {
+  .devices-section .device-card {
     flex-shrink: 0;
   }
   .stat {
@@ -2553,15 +2566,6 @@ h1 {
   }
   .device-list {
     grid-template-columns: 1fr;
-  }
-  .device-empty {
-    min-height: 130px;
-  }
-  .device-empty strong {
-    font-size: 14px;
-  }
-  .device-empty > span {
-    font-size: 13px;
   }
   .device-card {
     min-height: 75px;
@@ -2899,6 +2903,8 @@ h1 {
 .view-overview {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr);
+  /* Row 3 absorbs the tall pairing panel, so Quick share starts right under the stats. */
+  grid-template-rows: auto auto auto 1fr;
   column-gap: 32px;
   row-gap: 24px;
 }
@@ -2915,10 +2921,11 @@ h1 {
 .view-overview .overview-summary {
   grid-column: 1;
   grid-row: 2;
+  align-self: start;
 }
 .view-overview .overview-pairing {
   grid-column: 2;
-  grid-row: 1 / span 2;
+  grid-row: 1 / span 3;
   align-self: stretch;
   display: flex;
   align-items: center;
@@ -2931,11 +2938,11 @@ h1 {
 }
 .view-overview .share-section {
   grid-column: 1;
-  grid-row: 3;
+  grid-row: 3 / span 2;
 }
 .view-overview .devices-section {
   grid-column: 2;
-  grid-row: 3;
+  grid-row: 4;
 }
 .view-overview > .transfer-section,
 .view-overview > .activity-section {
@@ -2992,6 +2999,56 @@ h1 {
   }
   .view-overview > .activity-section {
     order: 4;
+  }
+}
+.send-pairing:empty {
+  display: none;
+}
+/* Send tab: the quiet message sits beside the title, above Nearby devices. */
+@media (min-width: 761px) {
+  .view-send {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(265px, 1fr);
+    column-gap: 32px;
+  }
+  .view-send > * {
+    grid-column: 1 / -1;
+  }
+  .view-send > .page-heading {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .view-send > .sharing-grid {
+    display: contents;
+  }
+  .view-send .send-pairing {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: center;
+    margin-bottom: 34px;
+  }
+  .view-send .share-section,
+  .view-send .devices-section {
+    grid-row: 2;
+    margin-bottom: 34px;
+  }
+  .view-send .share-section {
+    grid-column: 1;
+  }
+  .view-send .devices-section {
+    grid-column: 2;
+  }
+}
+@media (min-width: 1500px) {
+  .view-send {
+    grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+    column-gap: 44px;
+  }
+}
+@media (min-width: 761px) and (max-width: 1180px) {
+  .view-send {
+    grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr);
+    column-gap: 23px;
   }
 }
 .sidebar-connect {

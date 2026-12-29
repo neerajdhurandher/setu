@@ -6,6 +6,7 @@ import { z } from "zod";
 import { HistoryStore } from "../database/history";
 import {
   CHUNK_SIZE,
+  TRANSFER_WINDOW,
   identitySchema,
   isSafeLink,
   offerSchema,
@@ -47,13 +48,26 @@ interface Session {
   windowStart: number;
 }
 
+interface TransferPipeline {
+  nextOffset: number;
+  publishedAt: number;
+  chunks: Map<
+    number,
+    {
+      end: number;
+      acknowledged: boolean;
+      ack: Acknowledge<{ offset: number }>;
+    }
+  >;
+}
+
 export function createSignalingServer(
   httpServer: HttpServer,
   history: HistoryStore,
   addresses: string[] | (() => string[]) = [],
 ) {
   const io = new Server(httpServer, {
-    maxHttpBufferSize: 300 * 1024,
+    maxHttpBufferSize: 2 * (CHUNK_SIZE + 1024),
     perMessageDeflate: false,
     allowRequest: (request, callback) =>
       callback(
@@ -64,7 +78,7 @@ export function createSignalingServer(
   });
   const sessions = new Map<string, Session>();
   const transfers = new Map<string, Transfer>();
-  const inFlight = new Set<string>();
+  const pipelines = new Map<string, TransferPipeline>();
   const salt = randomUUID();
   const digest = (value: string) =>
     createHash("sha256").update(value).digest("hex");
@@ -78,7 +92,11 @@ export function createSignalingServer(
     io
       .to([transfer.senderId, transfer.recipientId])
       .emit("transfer", { ...transfer });
-  const finish = (transfer: Transfer) => {
+  const finish = (transfer: Transfer, error = "Transfer ended.") => {
+    const pipeline = pipelines.get(transfer.id);
+    pipelines.delete(transfer.id);
+    for (const chunk of pipeline?.chunks.values() ?? [])
+      chunk.ack({ ok: false, error });
     for (const [id, direction] of [
       [transfer.senderId, "sent"],
       [transfer.recipientId, "received"],
@@ -95,9 +113,10 @@ export function createSignalingServer(
   const fail = (
     transfer: Transfer,
     status: "failed" | "cancelled" | "rejected",
+    error?: string,
   ) => {
     transfer.status = status;
-    finish(transfer);
+    finish(transfer, error);
   };
   const owned = (socket: Socket, id: string) => {
     const transfer = transfers.get(id);
@@ -297,38 +316,59 @@ export function createSignalingServer(
         const data = Buffer.isBuffer(raw.data)
           ? raw.data
           : Buffer.from(raw.data as ArrayBuffer);
+        const pipeline: TransferPipeline = pipelines.get(transfer.id) ?? {
+          nextOffset: transfer.offset,
+          publishedAt: 0,
+          chunks: new Map(),
+        };
         if (
-          raw.offset !== transfer.offset ||
-          inFlight.has(transfer.id) ||
+          raw.offset !== pipeline.nextOffset ||
+          pipeline.chunks.size >= TRANSFER_WINDOW ||
           !data.length ||
           data.length > CHUNK_SIZE ||
-          transfer.offset + data.length > transfer.size
+          pipeline.nextOffset + data.length > transfer.size
         ) {
           return ack({ ok: false, error: "Invalid chunk size or offset." });
         }
-        inFlight.add(transfer.id);
+        const offset = pipeline.nextOffset;
+        const chunk = {
+          end: offset + data.length,
+          acknowledged: false,
+          ack,
+        };
+        pipeline.nextOffset = chunk.end;
+        pipeline.chunks.set(offset, chunk);
+        pipelines.set(transfer.id, pipeline);
         io.to(transfer.recipientId)
           .timeout(20_000)
           .emit(
             "chunk",
-            { id: transfer.id, offset: transfer.offset, data },
+            { id: transfer.id, offset, data },
             (error: Error | null, responses: { ok?: boolean }[]) => {
-              inFlight.delete(transfer.id);
-              if (!transfers.has(transfer.id))
-                return ack({ ok: false, error: "Transfer ended." });
+              if (!transfers.has(transfer.id)) return;
               if (error || !responses[0]?.ok) {
-                fail(transfer, "failed");
-                return ack({
-                  ok: false,
-                  error: "Recipient stopped responding. Send the file again.",
-                });
+                fail(
+                  transfer,
+                  "failed",
+                  "Recipient stopped responding. Send the file again.",
+                );
+                return;
               }
-              transfer.offset += data.length;
+              chunk.acknowledged = true;
+              let next = pipeline.chunks.get(transfer.offset);
+              while (next?.acknowledged) {
+                pipeline.chunks.delete(transfer.offset);
+                transfer.offset = next.end;
+                next.ack({ ok: true, offset: transfer.offset });
+                next = pipeline.chunks.get(transfer.offset);
+              }
               if (transfer.offset === transfer.size) {
                 transfer.status = "completed";
                 finish(transfer);
-              } else publish(transfer);
-              ack({ ok: true, offset: transfer.offset });
+              } else if (Date.now() - pipeline.publishedAt >= 100) {
+                pipeline.publishedAt = Date.now();
+                publish(transfer);
+              }
             },
           );
       },

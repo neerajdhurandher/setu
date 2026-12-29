@@ -68,7 +68,7 @@ import {
   ShareIcon,
   TransferQueue,
 } from "@/components/transfer-panel";
-import { PairingPanel } from "@/components/pairing-panel";
+import { PairingPanel, QuietStatus } from "@/components/pairing-panel";
 
 hljs.registerLanguage("javascript", javascript);
 hljs.registerLanguage("typescript", typescript);
@@ -199,6 +199,19 @@ export function WorkspaceView({ view }: { view: View }) {
               onRecipientChange={setRecipientId}
             />
           </section>
+          {view === "send" && (
+            <div className="send-pairing">
+              <QuietStatus>
+                <Button
+                  variant="outline"
+                  size="small"
+                  onClick={() => setPairingOpen(true)}
+                >
+                  <QrCode size={16} /> Open pairing
+                </Button>
+              </QuietStatus>
+            </div>
+          )}
           <section className="devices-section">
             <div className="section-heading">
               <h2>
@@ -217,9 +230,7 @@ export function WorkspaceView({ view }: { view: View }) {
             <DeviceList
               selected={recipientId}
               onSelect={setRecipientId}
-              onPair={() => setPairingOpen(true)}
             />
-            {view === "send" && <PairingPanel compact />}
           </section>
         </div>
       )}
@@ -265,13 +276,11 @@ export function WorkspaceView({ view }: { view: View }) {
 function DeviceList({
   selected,
   onSelect,
-  onPair,
 }: {
   selected: string;
   onSelect: (id: string) => void;
-  onPair: () => void;
 }) {
-  const { devices, selfId, status, preferences, mode } = useSharing();
+  const { devices, selfId, preferences } = useSharing();
   const peers = devices.filter((device) => device.id !== selfId);
   const self = devices.find((device) => device.id === selfId);
   return (
@@ -321,38 +330,6 @@ function DeviceList({
           </span>
         </button>
       ))}
-      {!peers.length && (
-        <div className="device-empty">
-          <div
-            className={`discovery-mark ${status === "online" ? "discovering" : ""}`}
-          >
-            <Radio size={23} strokeWidth={1.5} />
-          </div>
-          <strong>
-            {status === "online"
-              ? "A little quiet around here"
-              : "Finding your network"}
-          </strong>
-          <span>
-            {status === "online"
-              ? "No other devices connected yet"
-              : mode === "public"
-                ? "Connecting to the pairing server"
-                : "Connecting to your local host"}
-          </span>
-          <Button variant="outline" size="small" onClick={onPair}>
-            <QrCode size={16} /> Open pairing
-          </Button>
-          <details className="connection-checklist">
-            <summary>Connection checklist</summary>
-            <p>
-              {mode === "public"
-                ? "Open the private QR invitation on the other device. Use the same Wi-Fi and avoid guest-network isolation. No cloud file relay fallback is used."
-                : "Use the same Wi-Fi and room PIN. Avoid guest-network isolation. Allow Node.js incoming connections in the host firewall."}
-            </p>
-          </details>
-        </div>
-      )}
     </div>
   );
 }

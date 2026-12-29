@@ -1,12 +1,14 @@
 {
   "name": "setu",
-  "version": "0.1.0",
+  "version": "1.1.0",
   "private": true,
   "engines": {
     "node": ">=24.0.0"
   },
   "scripts": {
     "dev": "tsx server.ts",
+    "dev:https": "SETU_LOCAL_HTTPS=1 tsx server.ts",
+    "dev:https:lan": "SETU_LOCAL_HTTPS=1 SETU_HTTPS_LAN=1 tsx server.ts",
     "build": "next build",
     "start": "NODE_ENV=production tsx server.ts",
     "lint": "eslint",

@@ -13,11 +13,12 @@ import { io, type Socket } from "socket.io-client";
 import { v4 as uuid } from "uuid";
 import { z } from "zod";
 import { DirectSharing } from "@/lib/direct-sharing";
+import { sendFileChunks } from "@/lib/file-pipeline";
+import { useScreenWakeLock } from "@/hooks/use-screen-wake-lock";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { CheckCircle2, CircleAlert, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  CHUNK_SIZE,
   MAX_FILE_SIZE,
   RETENTION_MS,
   type Activity,
@@ -41,6 +42,7 @@ interface SharingState {
   mode: "lan" | "public";
   configurationReady: boolean;
   roomExpiresAt: number | null;
+  isRoomOwner: boolean;
   createRoom: () => Promise<void>;
   leaveRoom: () => Promise<void>;
   pairingOpen: boolean;
@@ -132,6 +134,7 @@ export function SharingProvider({ children }: { children: ReactNode }) {
   const [roomExpiresAt, setRoomExpiresAt] = useState<number | null>(null);
   const invitationRef = useRef<string | null>(null);
   const roomOwnerRef = useRef(false);
+  const [isRoomOwner, setIsRoomOwner] = useState(false);
   const directHistoryLoaded = useRef(false);
   const directRef = useRef<DirectSharing | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
@@ -160,6 +163,12 @@ export function SharingProvider({ children }: { children: ReactNode }) {
   );
   const urls = useRef(new Map<string, { url: string; size: number }>());
   const pumpRef = useRef<(id: string) => void>(() => {});
+  useScreenWakeLock(
+    transfers.some(
+      (transfer) => transfer.kind === "file" && isActive(transfer),
+    ),
+    (message) => notify(message, "error"),
+  );
 
   function notify(message: string, tone: "success" | "error" = "success") {
     setToast({ message, tone });
@@ -173,6 +182,7 @@ export function SharingProvider({ children }: { children: ReactNode }) {
     directRef.current = null;
     invitationRef.current = null;
     roomOwnerRef.current = false;
+    setIsRoomOwner(false);
     setAddresses([]);
     setRoomExpiresAt(null);
     setDevices([]);
@@ -182,6 +192,7 @@ export function SharingProvider({ children }: { children: ReactNode }) {
     );
     invitationRef.current = room.invitation;
     roomOwnerRef.current = true;
+    setIsRoomOwner(true);
     setAddresses([`${location.origin}/#join=${room.invitation}`]);
     setRoomExpiresAt(room.expiresAt);
     setError("");
@@ -195,6 +206,7 @@ export function SharingProvider({ children }: { children: ReactNode }) {
     directRef.current = null;
     invitationRef.current = null;
     roomOwnerRef.current = false;
+    setIsRoomOwner(false);
     setAddresses([]);
     setRoomExpiresAt(null);
     setDevices([]);
@@ -428,29 +440,31 @@ export function SharingProvider({ children }: { children: ReactNode }) {
     async function pump(id: string) {
       if (running.has(id)) return;
       running.add(id);
+      let failed = false;
       try {
-        while (socket.connected) {
-          const transfer = transferMap.current.get(id);
-          const file = fileMap.current.get(id);
-          if (
-            !transfer ||
-            !file ||
-            transfer.status !== "transferring" ||
-            transfer.offset >= file.size
-          )
-            break;
-          const offset = transfer.offset;
-          const data = await file
-            .slice(offset, offset + CHUNK_SIZE)
-            .arrayBuffer();
-          if (transferMap.current.get(id)?.status !== "transferring") break;
-          await request<{ offset: number }>(socket, "chunk", {
-            id,
-            offset,
-            data,
-          });
-        }
+        const file = fileMap.current.get(id);
+        if (!file) return;
+        await sendFileChunks(
+          file,
+          () => (socket.connected ? transferMap.current.get(id) : undefined),
+          async (offset, data) => {
+            const result = await request<{ offset: number }>(socket, "chunk", {
+              id,
+              offset,
+              data,
+            });
+            if (result.offset !== offset + data.byteLength)
+              throw new Error("Invalid acknowledged file offset.");
+            const current = transferMap.current.get(id);
+            if (current)
+              transferMap.current.set(id, {
+                ...current,
+                offset: Math.max(current.offset, result.offset),
+              });
+          },
+        );
       } catch (failure) {
+        failed = true;
         if (transferMap.current.get(id)?.status !== "paused") {
           setToast({
             message:
@@ -461,6 +475,15 @@ export function SharingProvider({ children }: { children: ReactNode }) {
         }
       } finally {
         running.delete(id);
+        const transfer = transferMap.current.get(id);
+        if (
+          !failed &&
+          socket.connected &&
+          transfer?.status === "transferring" &&
+          transfer.offset < transfer.size &&
+          fileMap.current.has(id)
+        )
+          void pump(id);
       }
     }
     pumpRef.current = (id) => {
@@ -558,6 +581,7 @@ export function SharingProvider({ children }: { children: ReactNode }) {
                 "room:create",
               ).then((room) => {
                 roomOwnerRef.current = true;
+                setIsRoomOwner(true);
                 invitationRef.current = room.invitation;
                 setRoomExpiresAt(room.expiresAt);
                 setAddresses([`${location.origin}/#join=${room.invitation}`]);
@@ -583,6 +607,7 @@ export function SharingProvider({ children }: { children: ReactNode }) {
       directRef.current = null;
       invitationRef.current = null;
       roomOwnerRef.current = false;
+      setIsRoomOwner(false);
       setRoomExpiresAt(null);
       setAddresses([]);
       setDevices([]);
@@ -888,6 +913,7 @@ export function SharingProvider({ children }: { children: ReactNode }) {
         mode: config?.mode ?? "lan",
         configurationReady: config !== null,
         roomExpiresAt,
+        isRoomOwner,
         createRoom,
         leaveRoom,
         pairingOpen,

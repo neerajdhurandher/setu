@@ -9,12 +9,23 @@ import "@fontsource/space-grotesk/700.css";
 import "@fontsource/ibm-plex-mono/400.css";
 import { SharingProvider } from "@/hooks/use-sharing";
 import { AppShell } from "@/components/app-shell";
+import { SITE_DESCRIPTION, SITE_TITLE, SITE_URL } from "@/lib/site";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "Setu | Your local sharing space", template: "%s | Setu" },
-  description:
-    "Share files, text, and links between devices on your local network. No accounts. No cloud.",
+  metadataBase: new URL(SITE_URL),
+  title: { default: SITE_TITLE, template: "%s | Setu" },
+  description: SITE_DESCRIPTION,
+  applicationName: "Setu",
+  authors: [{ name: "Neeraj Dhurandher" }],
+  openGraph: {
+    type: "website",
+    siteName: "Setu",
+    url: "/",
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+  },
+  twitter: { card: "summary_large_image" },
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg", apple: "/icon-192.png" },
   appleWebApp: {

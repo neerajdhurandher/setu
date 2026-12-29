@@ -36,11 +36,31 @@ test("anonymous invitation pairing, private discovery and owner leave", async ({
       .first();
     await expect(invitation).toBeVisible();
     const url = (await invitation.textContent())!.trim();
-    await guest.goto(url);
     await owner
       .getByRole("link", { name: "Send", exact: true })
       .first()
       .click();
+    const quiet = owner.locator(".send-pairing").getByRole("status");
+    await expect(quiet).toContainText("A little quiet around here");
+    const quietBox = await quiet.boundingBox();
+    const nearbyBox = await owner
+    .getByRole("heading", { name: /Nearby devices/ })
+    .filter({ visible: true })
+    .boundingBox();
+    expect(quietBox!.y + quietBox!.height).toBeLessThanOrEqual(nearbyBox!.y);
+    await owner
+      .getByRole("button", { name: "Open pairing", exact: true })
+      .click();
+    await expect(
+      owner.getByRole("dialog").getByRole("button", {
+        name: "Copy invite link",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await owner
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+    await guest.goto(url);
     await expect(
       owner
         .getByRole("combobox", { name: "SEND TO", exact: true })
@@ -57,7 +77,7 @@ test("anonymous invitation pairing, private discovery and owner leave", async ({
       .click();
     await owner
       .getByRole("dialog")
-      .getByRole("button", { name: "Leave room", exact: true })
+      .getByRole("button", { name: "Close room for everyone", exact: true })
       .click();
     await expect(
       owner.locator("code").filter({ hasText: "/#join=" }),
@@ -108,7 +128,10 @@ test("private QR invitation pairs browsers; content uses direct WebRTC only", as
       .first()
       .click();
     await expect(
-      sender.getByRole("dialog").getByText("Private invitation ready"),
+      sender.getByRole("dialog").getByRole("button", {
+        name: "Copy invite link",
+        exact: true,
+      }),
     ).toBeVisible();
     const invitation = await sender
       .getByRole("dialog")

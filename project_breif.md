@@ -38,7 +38,7 @@ The goal is to provide an experience similar to AirDrop, Snapdrop, and Sharedrop
 - Upload files from browser
 - Drag-and-drop support
 - Transfer files between connected devices
-- Multiple file uploads (put some size limit 1 GB)
+- Multiple file uploads (1 GB combined size limit)
 - Folder upload support
 - Transfer progress indicator
 - Pause and resume transfers

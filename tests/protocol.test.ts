@@ -8,11 +8,13 @@ import { HistoryStore } from "../database/history";
 import nextConfig from "../next.config";
 import { createSignalingServer, isLocalAddress } from "../services/signaling";
 import {
-  MAX_FILE_SIZE,
+  CHUNK_SIZE,
+  TRANSFER_WINDOW,
   type Reply,
   type Transfer,
   type Welcome,
 } from "../lib/protocol";
+import { sendFileChunks } from "../lib/file-pipeline";
 
 const database = new HistoryStore(":memory:");
 const http = createServer();
@@ -182,15 +184,250 @@ test("approved chunks transfer byte-for-byte, support pause/resume, and persist 
   assert.equal((await activity).status, "completed");
 });
 
+test("LAN pipeline is byte-perfect and at least three times faster than serial chunks with delayed acknowledgements", async () => {
+  const bytes = Buffer.alloc(CHUNK_SIZE * TRANSFER_WINDOW * 2 + 137);
+  for (let index = 0; index < bytes.length; index++) bytes[index] = index % 251;
+  async function run(pipelined: boolean) {
+    const sender = await client("Pipeline sender");
+    const receiver = await client("Pipeline receiver");
+    const offer = await emit<{ transfer: Transfer }>(sender.socket, "offer", {
+      kind: "file",
+      recipientId: receiver.socket.id,
+      name: "pipeline.bin",
+      size: bytes.length,
+      mime: "application/octet-stream",
+    });
+    assert(offer.ok);
+    const transfer = offer.transfer;
+    const received: Buffer[] = [];
+    let pending = 0;
+    let peak = 0;
+    receiver.socket.on(
+      "chunk",
+      (
+        chunk: { offset: number; data: Buffer },
+        ack: (reply: { ok: boolean }) => void,
+      ) => {
+        assert.equal(
+          chunk.offset,
+          received.reduce((sum, part) => sum + part.length, 0),
+        );
+        received.push(Buffer.from(chunk.data));
+        peak = Math.max(peak, ++pending);
+        setTimeout(() => {
+          pending--;
+          ack({ ok: true });
+        }, 50);
+      },
+    );
+    assert(
+      (
+        await emit(receiver.socket, "control", {
+          id: transfer.id,
+          action: "accept",
+        })
+      ).ok,
+    );
+    transfer.status = "transferring";
+    const file = new File([bytes], "pipeline.bin");
+    async function send(offset: number, data: ArrayBuffer) {
+      const result = await emit<{ offset: number }>(sender.socket, "chunk", {
+        id: transfer.id,
+        offset,
+        data,
+      });
+      assert(result.ok);
+      assert.equal(result.offset, offset + data.byteLength);
+      transfer.offset = result.offset;
+    }
+    const started = performance.now();
+    if (pipelined) {
+      await sendFileChunks(file, () => transfer, send);
+    } else {
+      for (let offset = 0; offset < bytes.length; offset += CHUNK_SIZE)
+        await send(
+          offset,
+          await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer(),
+        );
+    }
+    const duration = performance.now() - started;
+    assert.deepEqual(Buffer.concat(received), bytes);
+    assert.equal(transfer.offset, bytes.length);
+    assert(peak <= TRANSFER_WINDOW);
+    sender.socket.disconnect();
+    receiver.socket.disconnect();
+    return { duration, peak };
+  }
+  const serial = await run(false);
+  const pipelined = await run(true);
+  assert.equal(serial.peak, 1);
+  assert(pipelined.peak > 1);
+  assert(
+    pipelined.duration * 3 < serial.duration,
+    `Serial ${serial.duration.toFixed(0)} ms, pipelined ${pipelined.duration.toFixed(0)} ms`,
+  );
+  console.log(
+    `Delayed-ack benchmark: serial ${serial.duration.toFixed(0)} ms, pipeline ${pipelined.duration.toFixed(0)} ms (${(serial.duration / pipelined.duration).toFixed(1)}x faster).`,
+  );
+});
+
+test("LAN window rejects excess and duplicate chunks, commits reordered acknowledgements, and resumes after pause", async () => {
+  const sender = await client("Window sender");
+  const receiver = await client("Window receiver");
+  const offer = await emit<{ transfer: Transfer }>(sender.socket, "offer", {
+    kind: "file",
+    recipientId: receiver.socket.id,
+    name: "window.bin",
+    size: TRANSFER_WINDOW + 1,
+    mime: "application/octet-stream",
+  });
+  assert(offer.ok);
+  const id = offer.transfer.id;
+  const acknowledgements: ((reply: { ok: boolean }) => void)[] = [];
+  let allReceived!: () => void;
+  const receivedWindow = new Promise<void>((resolve) => {
+    allReceived = resolve;
+  });
+  receiver.socket.on(
+    "chunk",
+    (_chunk: unknown, ack: (reply: { ok: boolean }) => void) => {
+      acknowledgements.push(ack);
+      if (acknowledgements.length === TRANSFER_WINDOW) allReceived();
+    },
+  );
+  assert((await emit(receiver.socket, "control", { id, action: "accept" })).ok);
+  const pending = Array.from({ length: TRANSFER_WINDOW }, (_, offset) =>
+    emit<{ offset: number }>(sender.socket, "chunk", {
+      id,
+      offset,
+      data: Buffer.from([offset]),
+    }),
+  );
+  await receivedWindow;
+  assert.equal(
+    (
+      await emit(sender.socket, "chunk", {
+        id,
+        offset: 0,
+        data: Buffer.from([0]),
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(
+    (
+      await emit(sender.socket, "chunk", {
+        id,
+        offset: TRANSFER_WINDOW,
+        data: Buffer.from([0]),
+      })
+    ).ok,
+    false,
+  );
+  assert((await emit(receiver.socket, "control", { id, action: "pause" })).ok);
+  for (const ack of [...acknowledgements].reverse()) ack({ ok: true });
+  const replies = await Promise.all(pending);
+  assert.deepEqual(
+    replies,
+    Array.from({ length: TRANSFER_WINDOW }, (_, offset) => ({
+      ok: true,
+      offset: offset + 1,
+    })),
+  );
+  assert.equal(
+    (
+      await emit(sender.socket, "chunk", {
+        id,
+        offset: TRANSFER_WINDOW,
+        data: Buffer.from([0]),
+      })
+    ).ok,
+    false,
+  );
+  assert((await emit(receiver.socket, "control", { id, action: "resume" })).ok);
+  receiver.socket.removeAllListeners("chunk");
+  receiver.socket.on(
+    "chunk",
+    (_chunk: unknown, ack: (reply: { ok: boolean }) => void) =>
+      ack({ ok: true }),
+  );
+  assert(
+    (
+      await emit(sender.socket, "chunk", {
+        id,
+        offset: TRANSFER_WINDOW,
+        data: Buffer.from([0]),
+      })
+    ).ok,
+  );
+});
+
+test("cancelling a LAN pipeline settles every outstanding chunk without accepting late acknowledgements", async () => {
+  const sender = await client("Cancel sender");
+  const receiver = await client("Cancel receiver");
+  const offer = await emit<{ transfer: Transfer }>(sender.socket, "offer", {
+    kind: "file",
+    recipientId: receiver.socket.id,
+    name: "cancel.bin",
+    size: TRANSFER_WINDOW + 1,
+    mime: "application/octet-stream",
+  });
+  assert(offer.ok);
+  const id = offer.transfer.id;
+  const acknowledgements: ((reply: { ok: boolean }) => void)[] = [];
+  let allReceived!: () => void;
+  const receivedWindow = new Promise<void>((resolve) => {
+    allReceived = resolve;
+  });
+  receiver.socket.on(
+    "chunk",
+    (_chunk: unknown, ack: (reply: { ok: boolean }) => void) => {
+      acknowledgements.push(ack);
+      if (acknowledgements.length === TRANSFER_WINDOW) allReceived();
+    },
+  );
+  assert((await emit(receiver.socket, "control", { id, action: "accept" })).ok);
+  const pending = Array.from({ length: TRANSFER_WINDOW }, (_, offset) =>
+    emit(sender.socket, "chunk", { id, offset, data: Buffer.from([offset]) }),
+  );
+  await receivedWindow;
+  assert((await emit(sender.socket, "control", { id, action: "cancel" })).ok);
+  assert((await Promise.all(pending)).every((reply) => !reply.ok));
+  for (const ack of acknowledgements) ack({ ok: true });
+  assert.equal(
+    (
+      await emit(sender.socket, "chunk", {
+        id,
+        offset: TRANSFER_WINDOW,
+        data: Buffer.from([0]),
+      })
+    ).ok,
+    false,
+  );
+});
+
 test("unsafe URLs and oversized files are rejected; text is delivered instantly", async () => {
   const sender = await client("Desktop");
   const receiver = await client("Tablet");
+  const oneGigabyte = 1024 ** 3;
+  assert.equal(
+    (
+      await emit(sender.socket, "offer", {
+        kind: "file",
+        recipientId: receiver.socket.id,
+        name: "at-limit.bin",
+        size: oneGigabyte,
+        mime: "application/octet-stream",
+      })
+    ).ok,
+    true,
+  );
   for (const offer of [
     { kind: "link", content: "javascript:alert(1)" },
     {
       kind: "file",
       name: "large.zip",
-      size: MAX_FILE_SIZE + 1,
+      size: oneGigabyte + 1,
       mime: "application/zip",
     },
   ]) {

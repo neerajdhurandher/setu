@@ -164,7 +164,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <ArrowUpRight size={14} />
           </button>
           <div className="sidebar-foot">
-            <span>SETU / v0.1.0</span>
+            <span>SETU / v1.1.0</span>
             <ShieldCheck size={14} />
           </div>
         </div>

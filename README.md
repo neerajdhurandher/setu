@@ -19,6 +19,28 @@ If the port is occupied:
 PORT=3001 npm run dev
 ```
 
+### Local HTTPS
+
+For HTTPS on this computer, install [mkcert](https://github.com/FiloSottile/mkcert) and its local development CA, then create a certificate:
+
+```bash
+mkcert -install
+mkdir -p .certs
+mkcert -cert-file .certs/localhost.pem -key-file .certs/localhost-key.pem localhost 127.0.0.1 ::1
+npm run dev:https
+```
+
+Open https://localhost:3000. Stop the HTTP development server first if it is using the same port. This mode listens only on the local machine; use `npm run dev` for HTTP sharing with other devices on your Wi-Fi. The certificate and its private key are local files and must not be committed. Never share the mkcert CA private key or use these certificates in production.
+
+For HTTPS with other devices on your LAN, replace `192.168.1.10` below with the host's current Wi-Fi IP:
+
+```bash
+mkcert -cert-file .certs/localhost.pem -key-file .certs/localhost-key.pem localhost 127.0.0.1 ::1 192.168.1.10
+npm run dev:https:lan
+```
+
+Open the printed HTTPS LAN address on each device. Transfer only the public `rootCA.pem` file from `mkcert -CAROOT` to each device over a trusted channel, install it as a trusted CA, and follow that device's instructions to enable trust. Trusting a CA permits it to issue certificates for other sites too; remove it from devices when no longer needed. Never transfer `rootCA-key.pem`. If the host's LAN IP changes, regenerate the certificate with the new IP and restart the server. LAN HTTPS advertises only current IPs covered by the certificate and does not use `SETU_PUBLIC_URL`.
+
 For a production server:
 
 ```bash
@@ -32,6 +54,7 @@ npm start
 - Live device discovery, platform identification, editable names, and connection status.
 - Multiple file selection, folder selection, drag-and-drop, and 1 GB combined selection validation (up to 100 files).
 - Recipient approval, real chunk-acknowledged progress, pause/resume, cancel/reject, and downloadable received files.
+- LAN file transfers pipeline up to eight 256 KiB chunks (2 MiB per transfer) with ordered receiver acknowledgements, rather than waiting after every chunk. Progress broadcasts are limited to ten per second; control and completion updates are immediate.
 - Accept all / Reject all for multiple incoming file requests, alongside individual controls. Download all packages the currently listed, completed received files still buffered in this tab into one ZIP; individual downloads remain available.
 - Incoming-file popups on every page, measured transfer speed/ETA, visible percentages, combined session progress, and interruption recovery guidance.
 - Instant text, code snippets with syntax highlighting, links, and manually shared clipboard content.
@@ -47,6 +70,7 @@ npm start
 
 - In default **LAN mode**, transfers are host-relayed over Socket.IO. In **public mode**, files, text, links, and clipboard travel directly over encrypted WebRTC data channels, never through the signaling server. There is no TURN/file-relay fallback. Optional STUN servers see connection metadata, not shared content.
 - Keep both browser tabs open. Pause/resume works within the current connection; after disconnects or refreshes, send the file again.
+- On supported browsers using trusted HTTPS (or localhost), both tabs request a screen wake lock during pending, transferring, or paused files and retain it for five minutes after the last file becomes inactive. Returning to a visible tab re-acquires the lock; unsupported browsers and denied requests show a warning. Plain HTTP Wi-Fi addresses cannot use this feature. Keep both tabs visible: operating-system locks, low battery, power-saving settings, or closing/backgrounding a tab can still release the lock or interrupt transfers.
 - Received files are buffered in browser memory (1 GB combined capacity). Large transfers may exceed mobile memory limits. Downloads disappear when the receiving tab closes or reloads. Folder files are received individually; directory reconstruction is not implemented.
 - ZIP downloads are created locally in the browser without uploading files. Archive creation uses additional browser memory; duplicate basenames are renamed in the ZIP to avoid overwrites.
 - LAN text/clipboard history is stored in SQLite for up to 24 hours. Public mode does not initialize SQLite: history is kept in this tab's session storage for up to 24 hours, capped at 200 entries. Clearing history removes that tab's buffered downloads too.
@@ -61,7 +85,9 @@ npm start
 
 | Variable                   | Default                | Purpose                                                              |
 | -------------------------- | ---------------------- | -------------------------------------------------------------------- |
-| `PORT`                     | `3000`                 | HTTP/WebSocket listener port                                         |
+| `PORT`                     | `3000`                 | HTTP(S)/WebSocket listener port                                      |
+| `SETU_LOCAL_HTTPS`         | unset                  | Set to `1` for localhost-only development HTTPS                      |
+| `SETU_HTTPS_LAN`           | unset                  | Set to `1` with local HTTPS to allow LAN connections                 |
 | `SETU_PIN`                 | empty                  | Optional host-wide PIN; clients enter it in Settings                 |
 | `SETU_PUBLIC_URL`          | auto-detected LAN IP   | Advertised origin for QR pairing, useful with Docker or local HTTPS  |
 | `SETU_DATABASE`            | `database/setu.sqlite` | Local SQLite history path                                            |
@@ -99,6 +125,10 @@ openssl rand -hex 32
 Do not commit `.env.public`. Point your domain at the VM and allow TCP 80/443 before startup so Caddy can issue HTTPS certificates. The supplied Docker subnet `172.30.0.0/24` must not overlap existing networks; if changed, update the Caddy address and trusted proxy CIDR together. Do not add another upstream proxy/CDN without revisiting the trust policy.
 
 See [ORACLE_DEPLOYMENT_PLAN.md](./ORACLE_DEPLOYMENT_PLAN.md) for deployment, physical-device verification, and rollback. GitHub Pages cannot host the signaling server; keep the existing Pages website and use a separate app subdomain.
+
+## Search engines
+
+Only the home page is indexed. The canonical domain, title and description live in [lib/site.ts](./lib/site.ts); change them there if you deploy under another domain.
 
 ## Checks
 

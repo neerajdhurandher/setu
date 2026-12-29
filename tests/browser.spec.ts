@@ -59,6 +59,44 @@ test("pairing opens from the sidebar or mobile header on every page", async ({
   }
 });
 
+test("search engines can find and describe the home page", async ({
+  page,
+  request,
+}) => {
+  const robots = await (await request.get("/robots.txt")).text();
+  expect(robots).toContain("/sitemap.xml");
+  const sitemap = await (await request.get("/sitemap.xml")).text();
+  expect(sitemap).toContain("<loc>https://setu.neerajdhurandher.me/</loc>");
+  await page.goto("/");
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute(
+    "href",
+    /^https:\/\/setu\.neerajdhurandher\.me\/?$/,
+  );
+  await expect(page.locator('meta[name="robots"]')).toHaveCount(0);
+  const image = await page
+    .locator('meta[property="og:image"]')
+    .getAttribute("content");
+  const { pathname, search } = new URL(image!);
+  const preview = await request.get(pathname + search);
+  expect(preview.headers()["content-type"]).toBe("image/png");
+  await page.goto("/send");
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute(
+    "content",
+    "noindex",
+  );
+});
+
+test("copy button shows a tick for two seconds", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  const copy = page
+    .locator(".overview-pairing")
+    .getByRole("button", { name: "Copy Wi-Fi address" });
+  await copy.click();
+  await expect(copy.locator(".lucide-check")).toBeVisible();
+  await expect(copy.locator(".lucide-copy")).toBeVisible({ timeout: 4_000 });
+});
+
 test("Settings automatically saves edits and persists the system theme", async ({
   page,
 }) => {
@@ -468,6 +506,30 @@ test("bulk incoming approvals, rejections, and ZIP downloads keep individual con
   }
 });
 
+test("file selections are limited to 1 GB combined", async ({ page }) => {
+  await page.goto("/send");
+  await expect(page.locator(".file-limit")).toContainText("UP TO 1 GB");
+  const dropZone = page.locator(".drop-zone");
+  async function dropFile(name: string, size: number) {
+    await dropZone.evaluate((element, file) => {
+      const dataTransfer = new DataTransfer();
+      const simulatedFile = new File([], file.name);
+      Object.defineProperty(simulatedFile, "size", { value: file.size });
+      Object.defineProperty(dataTransfer, "files", { value: [simulatedFile] });
+      element.dispatchEvent(
+        new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer }),
+      );
+    }, { name, size });
+  }
+  await dropFile("at-limit.bin", 1024 ** 3);
+  await expect(page.locator(".queued-files")).toContainText("at-limit.bin");
+  await dropFile("extra.bin", 1);
+  await expect(page.locator(".toast-error")).toContainText(
+    "combined size of 1 GB or less",
+  );
+  await expect(page.locator(".queued-files")).not.toContainText("extra.bin");
+});
+
 test("sharing counts, disabled reasons, and tab keyboard navigation are clear", async ({
   page,
 }) => {
@@ -521,6 +583,33 @@ test("two browsers discover, share, download, and manage history", async ({
   });
   const receiver = await receiverContext.newPage();
   receiver.on("pageerror", (error) => errors.push(error.message));
+  for (const device of [page, receiver]) {
+    await device.addInitScript(() => {
+      let requests = 0;
+      let releases = 0;
+      class Sentinel extends EventTarget {
+        released = false;
+        async release() {
+          this.released = true;
+          document.documentElement.dataset.wakeLockReleases = String(
+            ++releases,
+          );
+          this.dispatchEvent(new Event("release"));
+        }
+      }
+      Object.defineProperty(navigator, "wakeLock", {
+        configurable: true,
+        value: {
+          async request() {
+            document.documentElement.dataset.wakeLockRequests = String(
+              ++requests,
+            );
+            return new Sentinel();
+          },
+        },
+      });
+    });
+  }
   try {
     await page.goto("/");
     await expect(page.locator(".network-pill")).toHaveText("Local session");
@@ -540,8 +629,12 @@ test("two browsers discover, share, download, and manage history", async ({
     await expect(
       receiver.locator("tbody tr:visible").filter({ hasText: "Hello, Setu" }),
     ).toBeVisible();
+    for (const device of [page, receiver])
+      expect(
+        await device.locator("html").getAttribute("data-wake-lock-requests"),
+      ).toBeNull();
 
-    const bytes = Buffer.from("Setu transfer proof.\n".repeat(16_384));
+    const bytes = Buffer.from("Setu transfer proof.\n".repeat(200_000));
     await page.getByRole("tab", { name: "Files", exact: true }).click();
     await page.getByLabel("Select files", { exact: true }).setInputFiles({
       name: "setu-proof.txt",
@@ -554,6 +647,11 @@ test("two browsers discover, share, download, and manage history", async ({
     await expect(
       receiver.getByRole("button", { name: "Accept", exact: true }),
     ).toBeVisible();
+    for (const device of [page, receiver])
+      await expect(device.locator("html")).toHaveAttribute(
+        "data-wake-lock-requests",
+        "1",
+      );
     await expect(
       receiver.getByRole("link", { name: "Download setu-proof.txt" }),
     ).toHaveCount(0);
@@ -589,6 +687,10 @@ test("two browsers discover, share, download, and manage history", async ({
     const download = await downloadEvent;
     expect(await readFile((await download.path())!)).toEqual(bytes);
     await expect(receiver.getByRole("dialog")).toHaveCount(0);
+    for (const device of [page, receiver])
+      expect(
+        await device.locator("html").getAttribute("data-wake-lock-releases"),
+      ).toBeNull();
 
     await page.getByRole("tab", { name: "Link", exact: true }).click();
     await page
@@ -891,7 +993,9 @@ test("nearby devices match Quick Share height and pairing stacks vertically", as
           const devices = await page.locator(".devices-section").boundingBox();
           if (width > 760)
             expect(
-              Math.abs(share!.height - devices!.height),
+              Math.abs(
+                share!.y + share!.height - devices!.y - devices!.height,
+              ),
             ).toBeLessThanOrEqual(2);
           const list = page.locator(".devices-section > .device-list");
           const dimensions = await list.evaluate((element) => ({
@@ -907,7 +1011,7 @@ test("nearby devices match Quick Share height and pairing stacks vertically", as
             page.getByRole("button", { name: /Layout device 12/ }),
           ).toBeVisible();
           const pairing = page.locator(".pairing-panel.compact");
-          await expect(pairing).toHaveCount(1);
+          await expect(pairing).toHaveCount(route === "/" ? 1 : 0);
           if (route === "/") {
             await expect(
               page.locator(".overview-pairing .pairing-panel.compact"),
@@ -931,8 +1035,9 @@ test("nearby devices match Quick Share height and pairing stacks vertically", as
                 stats!.y,
               );
               expect(stats!.y + stats!.height).toBeLessThanOrEqual(share!.y);
+              // Quick share must not wait for the taller pairing column.
               expect(share!.y - stats!.y - stats!.height).toBeLessThanOrEqual(
-                64,
+                32,
               );
               expect(Math.abs(pairingArea!.x - devices!.x)).toBeLessThanOrEqual(
                 1,
@@ -941,27 +1046,25 @@ test("nearby devices match Quick Share height and pairing stacks vertically", as
               expect(pairingArea!.y + pairingArea!.height).toBeLessThanOrEqual(
                 devices!.y,
               );
-              expect(Math.abs(share!.y - devices!.y)).toBeLessThanOrEqual(1);
             }
+            await expect(pairing.getByRole("status")).toHaveCount(0);
+            const qr = await pairing.locator(".qr-frame").boundingBox();
+            const details = await pairing
+              .locator(".pairing-details")
+              .boundingBox();
+            const panel = await pairing.boundingBox();
+            expect(qr!.y + qr!.height).toBeLessThanOrEqual(details!.y);
+            expect(
+              Math.abs(qr!.x + qr!.width / 2 - (panel!.x + panel!.width / 2)),
+            ).toBeLessThanOrEqual(2);
+            expect(
+              await pairing
+                .locator("code")
+                .evaluate(
+                  (element) => element.scrollWidth <= element.clientWidth,
+                ),
+            ).toBe(true);
           }
-          const title = await pairing.locator(".pairing-title").boundingBox();
-          const qr = await pairing.locator(".qr-frame").boundingBox();
-          const details = await pairing
-            .locator(".pairing-details")
-            .boundingBox();
-          const panel = await pairing.boundingBox();
-          expect(title!.y + title!.height).toBeLessThanOrEqual(qr!.y);
-          expect(qr!.y + qr!.height).toBeLessThanOrEqual(details!.y);
-          expect(
-            Math.abs(qr!.x + qr!.width / 2 - (panel!.x + panel!.width / 2)),
-          ).toBeLessThanOrEqual(2);
-          expect(
-            await pairing
-              .locator("code")
-              .evaluate(
-                (element) => element.scrollWidth <= element.clientWidth,
-              ),
-          ).toBe(true);
           expect(
             await page.evaluate(
               () => document.documentElement.scrollWidth <= window.innerWidth,

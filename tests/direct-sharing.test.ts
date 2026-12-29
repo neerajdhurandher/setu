@@ -146,6 +146,19 @@ async function waitFor(check: () => boolean) {
   assert.ok(check(), "Expected direct transfer state");
 }
 
+test("direct file offers allow 1 GB but reject a larger combined selection", async () => {
+  const { sender, receiver } = pair();
+  const file = new File([], "at-limit.bin");
+  Object.defineProperty(file, "size", { value: 1024 ** 3 });
+  await sender.engine.sendFiles([file], "b");
+  assert.equal([...receiver.transfers.values()][0].size, 1024 ** 3);
+  await assert.rejects(
+    sender.engine.sendFiles([file, new File(["x"], "extra.bin")], "b"),
+    /combined size of 1 GB or less/,
+  );
+  assert.equal(receiver.transfers.size, 1);
+});
+
 test("text, links and clipboard are direct; simultaneous sends use one channel", async () => {
   const { sender, receiver, signals } = pair();
   await Promise.all([

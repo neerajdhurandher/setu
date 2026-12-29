@@ -1,4 +1,7 @@
-import { createServer } from "node:http";
+import { X509Certificate } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type RequestListener } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { networkInterfaces } from "node:os";
 import next from "next";
 import { HistoryStore } from "./database/history";
@@ -16,10 +19,25 @@ async function main() {
     throw new Error("SETU_PIN must be 4 to 8 digits.");
   const port = Number(process.env.PORT ?? 3000);
   const dev = process.env.NODE_ENV !== "production";
+  const localHttps = process.env.SETU_LOCAL_HTTPS === "1";
+  const httpsLan = process.env.SETU_HTTPS_LAN === "1";
+  if (httpsLan && !localHttps)
+    throw new Error("SETU_HTTPS_LAN requires SETU_LOCAL_HTTPS=1.");
+  if (localHttps && (!dev || config.mode !== "lan"))
+    throw new Error(
+      "SETU_LOCAL_HTTPS is only available in LAN development mode.",
+    );
+  const httpsOptions = localHttps
+    ? {
+        key: readFileSync(".certs/localhost-key.pem"),
+        cert: readFileSync(".certs/localhost.pem"),
+      }
+    : undefined;
+  const certificate =
+    httpsLan && httpsOptions ? new X509Certificate(httpsOptions.cert) : null;
   const app = next({ dev, hostname: "0.0.0.0", port });
-  await app.prepare();
-  const handle = app.getRequestHandler();
   const getAddresses = () => {
+    if (localHttps && !httpsLan) return [];
     const addresses = Object.values(networkInterfaces())
       .flat()
       .filter(
@@ -27,10 +45,14 @@ async function main() {
           address &&
           address.family === "IPv4" &&
           !address.internal &&
-          isLocalAddress(address.address),
+          isLocalAddress(address.address) &&
+          (!certificate || certificate.checkIP(address.address)),
       )
-      .map((address) => `http://${address!.address}:${port}`);
-    if (config.mode === "lan" && process.env.SETU_PUBLIC_URL) {
+      .map(
+        (address) =>
+          `${localHttps ? "https" : "http"}://${address!.address}:${port}`,
+      );
+    if (config.mode === "lan" && !localHttps && process.env.SETU_PUBLIC_URL) {
       const publicUrl = new URL(process.env.SETU_PUBLIC_URL);
       if (!["http:", "https:"].includes(publicUrl.protocol))
         throw new Error("SETU_PUBLIC_URL must use HTTP or HTTPS.");
@@ -39,9 +61,15 @@ async function main() {
     return addresses;
   };
   const initialAddresses = config.mode === "lan" ? getAddresses() : [];
+  if (httpsLan && initialAddresses.length === 0)
+    throw new Error(
+      "The HTTPS certificate does not cover any current LAN address. Regenerate it with your LAN IP.",
+    );
+  await app.prepare();
+  const handle = app.getRequestHandler();
   const history = config.mode === "lan" ? new HistoryStore() : undefined;
   let publicBackend: ReturnType<typeof createPublicSignalingServer> | undefined;
-  const server = createServer((request, response) => {
+  const requestListener: RequestListener = (request, response) => {
     const path = request.url?.split("?")[0];
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("X-Frame-Options", "DENY");
@@ -82,7 +110,10 @@ async function main() {
       if (!response.headersSent) response.writeHead(500);
       response.end("Something went wrong.");
     });
-  });
+  };
+  const server = httpsOptions
+    ? createHttpsServer(httpsOptions, requestListener)
+    : createServer(requestListener);
   const io =
     config.mode === "public"
       ? (publicBackend = createPublicSignalingServer(server, config)).io
@@ -97,8 +128,10 @@ async function main() {
       );
     process.exit(1);
   });
-  server.listen(port, "0.0.0.0", () => {
-    console.log(`\nSetu is ready: http://localhost:${port}`);
+  server.listen(port, localHttps && !httpsLan ? "127.0.0.1" : "0.0.0.0", () => {
+    console.log(
+      `\nSetu is ready: ${localHttps ? "https" : "http"}://localhost:${port}`,
+    );
     initialAddresses.forEach((address) =>
       console.log(`On your Wi-Fi: ${address}`),
     );
@@ -113,7 +146,8 @@ async function main() {
   process.once("SIGTERM", shutdown);
 }
 
-main().catch(() => {
+main().catch((error: unknown) => {
   console.error("Cannot start Setu. Check deployment configuration and build.");
+  if (process.env.NODE_ENV !== "production") console.error(error);
   process.exit(1);
 });

@@ -1,7 +1,8 @@
 import { z } from "zod";
 
 export const MAX_FILE_SIZE = 1024 ** 3;
-export const CHUNK_SIZE = 64 * 1024;
+export const CHUNK_SIZE = 256 * 1024;
+export const TRANSFER_WINDOW = 8;
 export const RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export const identitySchema = z.object({
